@@ -29,6 +29,8 @@ dependencies = [
   "pydantic-settings>=2.6.0",
   "SQLAlchemy>=2.0.40",
   "uvicorn>=0.32.0",
+  "passlib[bcrypt]>=1.7.4",
+  "python-jose[cryptography]>=3.3.0",
 ]
 dynamic = ["version"]
 

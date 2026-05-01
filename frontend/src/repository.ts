@@ -1,7 +1,12 @@
 import { UseMutationOptions, UseQueryOptions } from '@tanstack/react-query'
 import ky, { HTTPError, Options } from 'ky'
 
-import { LogEntry, Pipeline, PipelineRun, WhoamiResponse } from './types'
+import { 
+  LogEntry, Pipeline, PipelineRun, WhoamiResponse,
+  User, Role, Permission, AuditLog, VisualPipeline,
+  TokenResponse, UserLogin, UserRegister, UserPasswordUpdate,
+  ValidationResult, NodeTypeInfo, CanvasNode, CanvasEdge
+} from './types'
 import { JSONSchema7 } from 'json-schema'
 
 interface BaseError {
@@ -38,17 +43,37 @@ const DEFAULT_BASE_URL = import.meta.env.DEV
   : `${window.location.protocol}//${window.location.host}/api`
 const BASE_URL: string = import.meta.env.VITE_API_BASE_URL || DEFAULT_BASE_URL
 
+let authToken: string | null = null
+
+export const setAuthToken = (token: string | null) => {
+  authToken = token
+}
+
+const getAuthHeaders = (): Record<string, string> => {
+  if (authToken) {
+    return { Authorization: `Bearer ${authToken}` }
+  }
+  return {}
+}
+
 const client = ky.create({
   prefixUrl: BASE_URL,
   credentials: 'include',
   redirect: 'follow',
+  hooks: {
+    beforeRequest: [
+      (request) => {
+        const headers = getAuthHeaders()
+        for (const [key, value] of Object.entries(headers)) {
+          request.headers.set(key, value)
+        }
+      }
+    ]
+  }
 })
 
 export const getApiUrl = (): string => BASE_URL
 
-/**
- * Helper function to GET a JSON request
- */
 const get = async <ResponseType = any>(
   url: string,
   request?: Omit<Options, 'method'>
@@ -56,9 +81,6 @@ const get = async <ResponseType = any>(
   return (await client.get(url, request)).json<ResponseType>()
 }
 
-/**
- * Helper function to POST a JSON request
- */
 const post = async <ResponseType = any>(
   url: string,
   request?: Options
@@ -68,6 +90,38 @@ const post = async <ResponseType = any>(
   } catch (e) {
     const error = e as HTTPError
 
+    throw new PlomberyHttpError(
+      error.message,
+      error.response.status,
+      await error.response.json()
+    )
+  }
+}
+
+const put = async <ResponseType = any>(
+  url: string,
+  request?: Options
+): Promise<ResponseType> => {
+  try {
+    return await client.put(url, request).json<ResponseType>()
+  } catch (e) {
+    const error = e as HTTPError
+    throw new PlomberyHttpError(
+      error.message,
+      error.response.status,
+      await error.response.json()
+    )
+  }
+}
+
+const del = async <ResponseType = any>(
+  url: string,
+  request?: Options
+): Promise<ResponseType> => {
+  try {
+    return await client.delete(url, request).json<ResponseType>()
+  } catch (e) {
+    const error = e as HTTPError
     throw new PlomberyHttpError(
       error.message,
       error.response.status,
@@ -91,6 +145,37 @@ export const getCurrentUser = async () => {
 
 export const logout = async () => {
   await post('auth/logout')
+  setAuthToken(null)
+}
+
+export const login = async (credentials: UserLogin): Promise<TokenResponse> => {
+  const response = await post<TokenResponse>('auth/local-login', {
+    json: credentials
+  })
+  if (response.access_token) {
+    setAuthToken(response.access_token)
+  }
+  return response
+}
+
+export const register = async (userData: UserRegister): Promise<TokenResponse> => {
+  const response = await post<TokenResponse>('auth/register', {
+    json: userData
+  })
+  if (response.access_token) {
+    setAuthToken(response.access_token)
+  }
+  return response
+}
+
+export const refreshToken = async (refreshToken: string): Promise<TokenResponse> => {
+  const response = await post<TokenResponse>('auth/refresh', {
+    json: { refresh_token: refreshToken }
+  })
+  if (response.access_token) {
+    setAuthToken(response.access_token)
+  }
+  return response
 }
 
 export const getAuthProviders = (): UseQueryOptions<
@@ -103,9 +188,304 @@ export const getAuthProviders = (): UseQueryOptions<
   },
 })
 
-/**
- * Pipelines
- */
+export const getCurrentUserProfile = (): UseQueryOptions<User, HTTPError> => ({
+  queryKey: ['current-user'],
+  queryFn: async () => {
+    return await get<User>('users/me')
+  },
+})
+
+export const updateCurrentUserProfile = (): UseMutationOptions<
+  User,
+  PlomberyHttpError,
+  Partial<User>
+> => ({
+  async mutationFn(data) {
+    return await put<User>('users/me', {
+      json: data
+    })
+  },
+})
+
+export const updateCurrentUserPassword = (): UseMutationOptions<
+  void,
+  PlomberyHttpError,
+  UserPasswordUpdate
+> => ({
+  async mutationFn(data) {
+    return await put('users/me/password', {
+      json: data
+    })
+  },
+})
+
+export const listUsers = (
+  includeInactive: boolean = false
+): UseQueryOptions<User[], HTTPError> => ({
+  queryKey: ['users', includeInactive],
+  queryFn: async () => {
+    return await get<User[]>('users/', {
+      searchParams: { include_inactive: includeInactive }
+    })
+  },
+  initialData: [],
+})
+
+export const getUser = (
+  userId: number
+): UseQueryOptions<User, HTTPError> => ({
+  queryKey: ['user', userId],
+  queryFn: async () => {
+    return await get<User>(`users/${userId}`)
+  },
+  enabled: !!userId,
+})
+
+export const createUser = (): UseMutationOptions<
+  User,
+  PlomberyHttpError,
+  Partial<User> & { password?: string }
+> => ({
+  async mutationFn(data) {
+    return await post<User>('users/', {
+      json: data
+    })
+  },
+})
+
+export const updateUser = (): UseMutationOptions<
+  User,
+  PlomberyHttpError,
+  { userId: number; data: Partial<User> }
+> => ({
+  async mutationFn({ userId, data }) {
+    return await put<User>(`users/${userId}`, {
+      json: data
+    })
+  },
+})
+
+export const deleteUser = (): UseMutationOptions<
+  void,
+  PlomberyHttpError,
+  number
+> => ({
+  async mutationFn(userId) {
+    return await del(`users/${userId}`)
+  },
+})
+
+export const assignRoleToUser = (): UseMutationOptions<
+  void,
+  PlomberyHttpError,
+  { userId: number; roleId: number }
+> => ({
+  async mutationFn({ userId, roleId }) {
+    return await post(`users/${userId}/roles/${roleId}`)
+  },
+})
+
+export const removeRoleFromUser = (): UseMutationOptions<
+  void,
+  PlomberyHttpError,
+  { userId: number; roleId: number }
+> => ({
+  async mutationFn({ userId, roleId }) {
+    return await del(`users/${userId}/roles/${roleId}`)
+  },
+})
+
+export const listRoles = (): UseQueryOptions<Role[], HTTPError> => ({
+  queryKey: ['roles'],
+  queryFn: async () => {
+    return await get<Role[]>('roles/')
+  },
+  initialData: [],
+})
+
+export const getRole = (
+  roleId: number
+): UseQueryOptions<Role, HTTPError> => ({
+  queryKey: ['role', roleId],
+  queryFn: async () => {
+    return await get<Role>(`roles/${roleId}`)
+  },
+  enabled: !!roleId,
+})
+
+export const listPermissions = (): UseQueryOptions<Permission[], HTTPError> => ({
+  queryKey: ['permissions'],
+  queryFn: async () => {
+    return await get<Permission[]>('roles/permissions')
+  },
+  initialData: [],
+})
+
+export const createRole = (): UseMutationOptions<
+  Role,
+  PlomberyHttpError,
+  Partial<Role>
+> => ({
+  async mutationFn(data) {
+    return await post<Role>('roles/', {
+      json: data
+    })
+  },
+})
+
+export const updateRole = (): UseMutationOptions<
+  Role,
+  PlomberyHttpError,
+  { roleId: number; data: Partial<Role> }
+> => ({
+  async mutationFn({ roleId, data }) {
+    return await put<Role>(`roles/${roleId}`, {
+      json: data
+    })
+  },
+})
+
+export const deleteRole = (): UseMutationOptions<
+  void,
+  PlomberyHttpError,
+  number
+> => ({
+  async mutationFn(roleId) {
+    return await del(`roles/${roleId}`)
+  },
+})
+
+export const addPermissionToRole = (): UseMutationOptions<
+  void,
+  PlomberyHttpError,
+  { roleId: number; permissionId: number }
+> => ({
+  async mutationFn({ roleId, permissionId }) {
+    return await post(`roles/${roleId}/permissions/${permissionId}`)
+  },
+})
+
+export const removePermissionFromRole = (): UseMutationOptions<
+  void,
+  PlomberyHttpError,
+  { roleId: number; permissionId: number }
+> => ({
+  async mutationFn({ roleId, permissionId }) {
+    return await del(`roles/${roleId}/permissions/${permissionId}`)
+  },
+})
+
+export const listAuditLogs = (
+  filters?: { userId?: number; action?: string; resource?: string; limit?: number }
+): UseQueryOptions<AuditLog[], HTTPError> => ({
+  queryKey: ['audit-logs', filters],
+  queryFn: async () => {
+    const searchParams: Record<string, string> = {}
+    if (filters?.userId) searchParams.user_id = filters.userId.toString()
+    if (filters?.action) searchParams.action = filters.action
+    if (filters?.resource) searchParams.resource = filters.resource
+    if (filters?.limit) searchParams.limit = filters.limit.toString()
+
+    return await get<AuditLog[]>('audit-logs/', { searchParams })
+  },
+  initialData: [],
+})
+
+export const getAuditLog = (
+  logId: number
+): UseQueryOptions<AuditLog, HTTPError> => ({
+  queryKey: ['audit-log', logId],
+  queryFn: async () => {
+    return await get<AuditLog>(`audit-logs/${logId}`)
+  },
+  enabled: !!logId,
+})
+
+export const listVisualPipelines = (
+  includeInactive: boolean = false
+): UseQueryOptions<VisualPipeline[], HTTPError> => ({
+  queryKey: ['visual-pipelines', includeInactive],
+  queryFn: async () => {
+    return await get<VisualPipeline[]>('visual-pipelines/', {
+      searchParams: { include_inactive: includeInactive }
+    })
+  },
+  initialData: [],
+})
+
+export const getVisualPipeline = (
+  pipelineId: number
+): UseQueryOptions<VisualPipeline, HTTPError> => ({
+  queryKey: ['visual-pipeline', pipelineId],
+  queryFn: async () => {
+    return await get<VisualPipeline>(`visual-pipelines/${pipelineId}`)
+  },
+  enabled: !!pipelineId,
+})
+
+export const getNodeTypes = (): UseQueryOptions<NodeTypeInfo[], HTTPError> => ({
+  queryKey: ['node-types'],
+  queryFn: async () => {
+    return await get<NodeTypeInfo[]>('visual-pipelines/node-types')
+  },
+  initialData: [],
+})
+
+export const createVisualPipeline = (): UseMutationOptions<
+  VisualPipeline,
+  PlomberyHttpError,
+  Omit<VisualPipeline, 'id' | 'team_id' | 'version' | 'created_by' | 'updated_by' | 'created_at' | 'updated_at'>
+> => ({
+  async mutationFn(data) {
+    return await post<VisualPipeline>('visual-pipelines/', {
+      json: data
+    })
+  },
+})
+
+export const updateVisualPipeline = (): UseMutationOptions<
+  VisualPipeline,
+  PlomberyHttpError,
+  { pipelineId: number; data: Partial<VisualPipeline> }
+> => ({
+  async mutationFn({ pipelineId, data }) {
+    return await put<VisualPipeline>(`visual-pipelines/${pipelineId}`, {
+      json: data
+    })
+  },
+})
+
+export const deleteVisualPipeline = (): UseMutationOptions<
+  void,
+  PlomberyHttpError,
+  number
+> => ({
+  async mutationFn(pipelineId) {
+    return await del(`visual-pipelines/${pipelineId}`)
+  },
+})
+
+export const validateVisualPipeline = (): UseMutationOptions<
+  ValidationResult,
+  PlomberyHttpError,
+  { nodes: CanvasNode[]; edges: CanvasEdge[] }
+> => ({
+  async mutationFn({ nodes, edges }) {
+    return await post<ValidationResult>('visual-pipelines/validate', {
+      json: { nodes, edges }
+    })
+  },
+})
+
+export const exportVisualPipeline = (
+  pipelineId: number
+): UseQueryOptions<{ filename: string; code: string }, HTTPError> => ({
+  queryKey: ['export-pipeline', pipelineId],
+  queryFn: async () => {
+    return await get(`visual-pipelines/${pipelineId}/export/code`)
+  },
+  enabled: !!pipelineId,
+})
 
 export const listPipelines = (): UseQueryOptions<Pipeline[], HTTPError> => ({
   queryKey: ['pipelines'],
@@ -168,10 +548,6 @@ export const getPipelineInputSchema = (
   },
 })
 
-/**
- * Runs
- */
-
 export const listRuns = (
   pipelineId?: string,
   triggerId?: string
@@ -222,10 +598,8 @@ export const getLogs = (
       return []
     }
 
-    // Logs data is in JSONL format (1 JSON object per line)
     return rawLogs.split('\n').map((line, i) => {
       const parsed = JSON.parse(line)
-      // Add a unique id to be used as key for React
       parsed.id = i
       parsed.timestamp = new Date(parsed.timestamp)
       return parsed
